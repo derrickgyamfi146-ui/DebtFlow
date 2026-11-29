@@ -27,6 +27,18 @@ jobs:
       - name: Configure web and Android support
         run: flutter create . --platforms web,android
 
+      - name: Ensure Android internet permission
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path('android/app/src/main/AndroidManifest.xml')
+          manifest = path.read_text()
+          permission = '    <uses-permission android:name="android.permission.INTERNET" />\n'
+          if 'android.permission.INTERNET' not in manifest:
+              manifest = manifest.replace('<application', permission + '    <application', 1)
+              path.write_text(manifest)
+          PY
+
       - name: Build website
         run: >-
           flutter build web --release

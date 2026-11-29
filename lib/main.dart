@@ -262,6 +262,54 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     description.dispose(); amount.dispose();
   }
 
+  Future<void> recordPayment(Map<String, dynamic> debt) async {
+    final amount = TextEditingController();
+    final balancePesewas = (debt['balance_pesewas'] as num).toInt();
+    amount.text = (balancePesewas / 100).toStringAsFixed(2);
+    String method = 'cash';
+    final ok = await showDialog<bool>(context: context, builder: (ctx) => StatefulBuilder(builder: (ctx, update) => AlertDialog(
+      title: const Text('Record a payment'),
+      content: Column(mainAxisSize: MainAxisSize.min, children: [
+        Text('Remaining: GH₵ ' + (balancePesewas / 100).toStringAsFixed(2)),
+        TextField(controller: amount, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'Amount received (GH₵)')),
+        DropdownButtonFormField<String>(
+          value: method,
+          decoration: const InputDecoration(labelText: 'How did they pay?'),
+          items: const [
+            DropdownMenuItem(value: 'cash', child: Text('Cash')),
+            DropdownMenuItem(value: 'momo', child: Text('Mobile Money')),
+            DropdownMenuItem(value: 'bank_transfer', child: Text('Bank transfer')),
+            DropdownMenuItem(value: 'other', child: Text('Other')),
+          ],
+          onChanged: (v) { if (v != null) update(() { method = v; }); },
+        ),
+      ]),
+      actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')), FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Save payment'))],
+    )));
+    final value = double.tryParse(amount.text.trim());
+    final paidPesewas = value == null ? 0 : (value * 100).round();
+    if (ok == true && paidPesewas > 0 && paidPesewas <= balancePesewas) {
+      try {
+        await Supabase.instance.client.rpc('record_payment', params: {
+          'p_business_id': businessId,
+          'p_customer_id': debt['customer_id'],
+          'p_amount_pesewas': paidPesewas,
+          'p_method': method,
+          'p_allocations': [{'debt_id': debt['id'], 'amount_pesewas': paidPesewas}],
+          'p_reference': null,
+          'p_notes': null,
+        });
+        await load();
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Payment saved.')));
+      } catch (e) {
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not save payment: ' + e.toString())));
+      }
+    } else if (ok == true && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Enter an amount above zero, not more than the remaining debt.')));
+    }
+    amount.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     if (loading) return const Scaffold(body: Center(child: CircularProgressIndicator()));
@@ -306,7 +354,14 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         ...debts.map((d) {
           final match = customers.where((c) => c['id'] == d['customer_id']);
           final who = match.isEmpty ? 'Customer' : match.first['full_name'] as String;
-          return Card(child: ListTile(title: Text(who), subtitle: Text(d['description'] as String), trailing: Text(money((d['balance_pesewas'] as num).toInt()))));
+          return Card(child: ListTile(
+            title: Text(who),
+            subtitle: Text(d['description'] as String),
+            trailing: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.end, children: [
+              Text(money((d['balance_pesewas'] as num).toInt()), style: const TextStyle(fontWeight: FontWeight.bold)),
+              TextButton(onPressed: () => recordPayment(d), child: const Text('Payment')),
+            ]),
+          ));
         }),
         const SizedBox(height: 80),
       ])),

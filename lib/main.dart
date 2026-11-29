@@ -82,20 +82,54 @@ class _SignInScreenState extends State<SignInScreen> {
   bool _register = false;
   bool _busy = false;
   String? _error;
+  String? _notice;
 
   Future<void> _submit() async {
-    setState(() { _busy = true; _error = null; });
+    final email = _email.text.trim();
+    if (email.isEmpty || !email.contains('@')) {
+      setState(() { _error = 'Enter a valid email address.'; _notice = null; });
+      return;
+    }
+    if (_password.text.length < 6) {
+      setState(() { _error = 'Your password must be at least 6 characters.'; _notice = null; });
+      return;
+    }
+    setState(() { _busy = true; _error = null; _notice = null; });
     try {
       final auth = Supabase.instance.client.auth;
       if (_register) {
-        await auth.signUp(email: _email.text.trim(), password: _password.text);
+        final response = await auth.signUp(email: email, password: _password.text);
+        if (response.session == null) {
+          setState(() => _notice = 'Account request received. Check your email inbox (and spam folder) and tap the confirmation link before signing in.');
+        } else {
+          setState(() => _notice = 'Your account is ready. You can now sign in.');
+        }
       } else {
-        await auth.signInWithPassword(email: _email.text.trim(), password: _password.text);
+        await auth.signInWithPassword(email: email, password: _password.text);
       }
     } on AuthException catch (e) {
       setState(() => _error = e.message);
-    } catch (_) {
-      setState(() => _error = 'Something went wrong. Please try again.');
+    } catch (e) {
+      setState(() => _error = 'Connection problem. Check your internet and try again. Details: $e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _resendConfirmation() async {
+    final email = _email.text.trim();
+    if (email.isEmpty || !email.contains('@')) {
+      setState(() => _error = 'Enter your email address first.');
+      return;
+    }
+    setState(() { _busy = true; _error = null; });
+    try {
+      await Supabase.instance.client.auth.resend(type: OtpType.signup, email: email);
+      if (mounted) setState(() => _notice = 'Confirmation email sent. Check your inbox and spam folder. If you just requested one, wait before requesting again.');
+    } on AuthException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } catch (e) {
+      if (mounted) setState(() => _error = 'Could not resend the email. Check your connection. Details: $e');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -124,6 +158,15 @@ class _SignInScreenState extends State<SignInScreen> {
             if (_error != null) ...[
               const SizedBox(height: 12),
               Text(_error!, style: const TextStyle(color: Colors.red)),
+            ],
+            if (_notice != null) ...[
+              const SizedBox(height: 12),
+              Text(_notice!, style: const TextStyle(color: Color(0xFF137A58))),
+              if (_register)
+                TextButton(
+                  onPressed: _busy ? null : _resendConfirmation,
+                  child: const Text('Resend confirmation email'),
+                ),
             ],
             const SizedBox(height: 18),
             FilledButton(

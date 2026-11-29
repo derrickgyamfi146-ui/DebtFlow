@@ -141,34 +141,175 @@ class _SignInScreenState extends State<SignInScreen> {
   );
 }
 
-class WorkspaceScreen extends StatelessWidget {
+class WorkspaceScreen extends StatefulWidget {
   const WorkspaceScreen({super.key});
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
-      title: const Text('DebtFlow'),
-      actions: [IconButton(
-        tooltip: 'Sign out',
-        onPressed: () => Supabase.instance.client.auth.signOut(),
-        icon: const Icon(Icons.logout),
-      )],
-    ),
-    body: Center(child: ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 900),
-      child: Padding(padding: const EdgeInsets.all(20), child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text('Your workspace', style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold, color: Color(0xFF10243A))),
-          const SizedBox(height: 8),
-          const Text('You are signed in. Business onboarding and live financial modules are the next implementation milestone.'),
-          const SizedBox(height: 20),
-          Card(child: Padding(padding: const EdgeInsets.all(20), child: Row(children: [
-            const Icon(Icons.verified_user_outlined, color: Color(0xFF15966B), size: 32),
-            const SizedBox(width: 14),
-            Expanded(child: Text('Authentication is connected. Do not enter live customer debts until onboarding, tenant checks, and payment workflows have been tested.')),
-          ]))),
-        ],
-      )),
-    )),
-  );
+  State<WorkspaceScreen> createState() => _WorkspaceScreenState();
+}
+
+class _WorkspaceScreenState extends State<WorkspaceScreen> {
+  bool loading = true;
+  String? businessId;
+  String businessName = '';
+  List<Map<String, dynamic>> customers = [];
+  List<Map<String, dynamic>> debts = [];
+  String? error;
+
+  @override
+  void initState() { super.initState(); load(); }
+
+  Future<void> load() async {
+    setState(() { loading = true; error = null; });
+    try {
+      final rows = await Supabase.instance.client.from('businesses').select('id,name').order('created_at');
+      if (rows.isEmpty) {
+        if (mounted) setState(() { businessId = null; loading = false; });
+        return;
+      }
+      businessId = rows.first['id'] as String;
+      businessName = rows.first['name'] as String;
+      final c = await Supabase.instance.client.from('customers').select('id,full_name,phone').eq('business_id', businessId!).eq('is_archived', false).order('full_name');
+      final d = await Supabase.instance.client.from('debt_balances').select('id,customer_id,description,balance_pesewas').eq('business_id', businessId!).gt('balance_pesewas', 0);
+      if (mounted) setState(() { customers = List<Map<String,dynamic>>.from(c); debts = List<Map<String,dynamic>>.from(d); loading = false; });
+    } catch (e) { if (mounted) setState(() { error = e.toString(); loading = false; }); }
+  }
+
+  Future<void> createBusiness() async {
+    final name = TextEditingController();
+    final phone = TextEditingController();
+    final city = TextEditingController();
+    final ok = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+      title: const Text('Set up your business'),
+      content: Column(mainAxisSize: MainAxisSize.min, children: [
+        TextField(controller: name, decoration: const InputDecoration(labelText: 'Business name')),
+        TextField(controller: phone, decoration: const InputDecoration(labelText: 'Phone number (optional)')),
+        TextField(controller: city, decoration: const InputDecoration(labelText: 'Town or city (optional)')),
+      ]),
+      actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')), FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Save'))],
+    ));
+    if (ok == true && name.text.trim().length >= 2) {
+      try {
+        await Supabase.instance.client.rpc('create_business_for_current_user', params: {
+          'p_name': name.text.trim(), 'p_phone': phone.text.trim(), 'p_city': city.text.trim(),
+        });
+        await load();
+      } catch (e) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not save business: ' + e.toString()))); }
+    }
+    name.dispose(); phone.dispose(); city.dispose();
+  }
+
+  Future<void> addCustomer() async {
+    final name = TextEditingController();
+    final phone = TextEditingController();
+    final ok = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+      title: const Text('Add customer'),
+      content: Column(mainAxisSize: MainAxisSize.min, children: [
+        TextField(controller: name, decoration: const InputDecoration(labelText: 'Customer name')),
+        TextField(controller: phone, keyboardType: TextInputType.phone, decoration: const InputDecoration(labelText: 'Phone number (optional)')),
+      ]),
+      actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')), FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Save'))],
+    ));
+    if (ok == true && name.text.trim().isNotEmpty) {
+      try {
+        await Supabase.instance.client.from('customers').insert({
+          'business_id': businessId,
+          'full_name': name.text.trim(),
+          'phone': phone.text.trim(),
+          'created_by': Supabase.instance.client.auth.currentUser!.id,
+        });
+        await load();
+      } catch (e) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not save customer: ' + e.toString()))); }
+    }
+    name.dispose(); phone.dispose();
+  }
+
+  Future<void> addDebt() async {
+    if (customers.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Add a customer first.')));
+      return;
+    }
+    String selected = customers.first['id'] as String;
+    final description = TextEditingController();
+    final amount = TextEditingController();
+    final ok = await showDialog<bool>(context: context, builder: (ctx) => StatefulBuilder(builder: (ctx, update) => AlertDialog(
+      title: const Text('Record a debt'),
+      content: Column(mainAxisSize: MainAxisSize.min, children: [
+        DropdownButtonFormField<String>(
+          value: selected, isExpanded: true,
+          decoration: const InputDecoration(labelText: 'Customer'),
+          items: customers.map((c) => DropdownMenuItem<String>(value: c['id'] as String, child: Text(c['full_name'] as String))).toList(),
+          onChanged: (v) { if (v != null) update(() { selected = v; }); },
+        ),
+        TextField(controller: description, decoration: const InputDecoration(labelText: 'What did they take?')),
+        TextField(controller: amount, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'Amount in GH₵')),
+      ]),
+      actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')), FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Save debt'))],
+    )));
+    final value = double.tryParse(amount.text.trim());
+    if (ok == true && description.text.trim().isNotEmpty && value != null && value > 0) {
+      try {
+        await Supabase.instance.client.from('debts').insert({
+          'business_id': businessId, 'customer_id': selected,
+          'description': description.text.trim(),
+          'original_amount_pesewas': (value * 100).round(),
+          'created_by': Supabase.instance.client.auth.currentUser!.id,
+        });
+        await load();
+      } catch (e) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not save debt: ' + e.toString()))); }
+    } else if (ok == true && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Enter a description and a valid amount.')));
+    }
+    description.dispose(); amount.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (loading) return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    if (error != null) return Scaffold(body: Center(child: Padding(padding: const EdgeInsets.all(24), child: Text('Could not load DebtFlow: ' + error!))));
+    if (businessId == null) return Scaffold(
+      appBar: AppBar(title: const Text('DebtFlow'), actions: [IconButton(onPressed: () => Supabase.instance.client.auth.signOut(), icon: const Icon(Icons.logout))]),
+      body: Center(child: Padding(padding: const EdgeInsets.all(24), child: Column(mainAxisSize: MainAxisSize.min, children: [
+        const Icon(Icons.storefront, size: 54, color: Color(0xFF15966B)),
+        const Text('Set up your business', style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
+        const Text('Add your shop or business to get started.', textAlign: TextAlign.center),
+        const SizedBox(height: 16),
+        FilledButton(onPressed: createBusiness, child: const Text('Create my business')),
+      ]))),
+    );
+    final total = debts.fold<int>(0, (sum, d) => sum + (d['balance_pesewas'] as num).toInt());
+    String money(int p) => 'GH₵ ' + (p / 100).toStringAsFixed(2);
+    return Scaffold(
+      appBar: AppBar(title: Text(businessName), actions: [
+        IconButton(onPressed: load, icon: const Icon(Icons.refresh)),
+        IconButton(onPressed: () => Supabase.instance.client.auth.signOut(), icon: const Icon(Icons.logout)),
+      ]),
+      floatingActionButton: FloatingActionButton.extended(onPressed: addCustomer, icon: const Icon(Icons.person_add), label: const Text('Add customer')),
+      body: RefreshIndicator(onRefresh: load, child: ListView(padding: const EdgeInsets.all(16), children: [
+        const Text('Business overview', style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
+        Card(child: Padding(padding: const EdgeInsets.all(20), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('Customers owe you'),
+          Text(money(total), style: const TextStyle(fontSize: 30, fontWeight: FontWeight.bold, color: Color(0xFF15966B))),
+          Text(customers.length.toString() + ' customers • ' + debts.length.toString() + ' unpaid debts'),
+        ]))),
+        FilledButton.icon(onPressed: addDebt, icon: const Icon(Icons.add), label: const Text('Record a debt')),
+        const SizedBox(height: 16),
+        const Text('Customers', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+        if (customers.isEmpty) const Text('No customers yet. Tap Add customer to add one.'),
+        ...customers.map((c) => Card(child: ListTile(
+          leading: const CircleAvatar(child: Icon(Icons.person)),
+          title: Text(c['full_name'] as String),
+          subtitle: Text((c['phone'] as String?) ?? ''),
+        ))),
+        const SizedBox(height: 16),
+        const Text('Unpaid debts', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+        if (debts.isEmpty) const Text('No unpaid debts yet.'),
+        ...debts.map((d) {
+          final match = customers.where((c) => c['id'] == d['customer_id']);
+          final who = match.isEmpty ? 'Customer' : match.first['full_name'] as String;
+          return Card(child: ListTile(title: Text(who), subtitle: Text(d['description'] as String), trailing: Text(money((d['balance_pesewas'] as num).toInt()))));
+        }),
+        const SizedBox(height: 80),
+      ])),
+    );
+  }
 }

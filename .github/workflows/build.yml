@@ -39,6 +39,77 @@ jobs:
               path.write_text(manifest)
           PY
 
+      - name: Configure permanent Android signing (when secrets are available)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+            echo "::warning::Permanent signing secrets are not configured. This APK will use temporary CI signing and will not be suitable for seamless updates."
+            exit 0
+          fi
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/debtflow-release.jks
+          cat > android/key.properties <<EOF
+          storePassword=$ANDROID_KEYSTORE_PASSWORD
+          keyPassword=$ANDROID_KEY_PASSWORD
+          keyAlias=$ANDROID_KEY_ALIAS
+          storeFile=app/debtflow-release.jks
+          EOF
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          kotlin = Path('android/app/build.gradle.kts')
+          groovy = Path('android/app/build.gradle')
+          if kotlin.exists():
+              path = kotlin
+              source = path.read_text()
+              if 'import java.util.Properties' not in source:
+                  source = 'import java.io.FileInputStream\\nimport java.util.Properties\\n\\n' + source
+              preamble = '''val debtflowSigningProperties = Properties()
+          val debtflowSigningPropertiesFile = rootProject.file("key.properties")
+          debtflowSigningProperties.load(FileInputStream(debtflowSigningPropertiesFile))
+
+          '''
+              source = source.replace('android {', preamble + 'android {', 1)
+              signing = '''signingConfigs {
+                  create("release") {
+                      keyAlias = debtflowSigningProperties["keyAlias"] as String
+                      keyPassword = debtflowSigningProperties["keyPassword"] as String
+                      storeFile = file(debtflowSigningProperties["storeFile"] as String)
+                      storePassword = debtflowSigningProperties["storePassword"] as String
+                  }
+              }
+          '''
+              source = source.replace('    buildTypes {', '    ' + signing.replace('\\n', '\\n    ') + '    buildTypes {', 1)
+              source = source.replace('signingConfig = signingConfigs.getByName("debug")', 'signingConfig = signingConfigs.getByName("release")')
+              path.write_text(source)
+          elif groovy.exists():
+              path = groovy
+              source = path.read_text()
+              preamble = '''def debtflowSigningProperties = new Properties()
+          def debtflowSigningPropertiesFile = rootProject.file('key.properties')
+          debtflowSigningProperties.load(new FileInputStream(debtflowSigningPropertiesFile))
+
+          '''
+              source = source.replace('android {', preamble + 'android {', 1)
+              signing = '''signingConfigs {
+                  release {
+                      keyAlias debtflowSigningProperties['keyAlias']
+                      keyPassword debtflowSigningProperties['keyPassword']
+                      storeFile file(debtflowSigningProperties['storeFile'])
+                      storePassword debtflowSigningProperties['storePassword']
+                  }
+              }
+          '''
+              source = source.replace('    buildTypes {', '    ' + signing.replace('\\n', '\\n    ') + '    buildTypes {', 1)
+              source = re.sub(r'signingConfig\\s+signingConfigs\\.debug', 'signingConfig signingConfigs.release', source)
+              path.write_text(source)
+          else:
+              raise SystemExit('Flutter Android Gradle file was not generated')
+          PY
+
       - name: Build website
         run: >-
           flutter build web --release
@@ -47,7 +118,7 @@ jobs:
 
       - name: Build Android APK
         run: >-
-          flutter build apk --release
+          flutter build apk --release --build-number ${{ github.run_number }}
           --dart-define=SUPABASE_URL=${{ secrets.SUPABASE_URL }}
           --dart-define=SUPABASE_ANON_KEY=${{ secrets.SUPABASE_ANON_KEY }}
 

@@ -60,11 +60,12 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           import re
+
           kotlin = Path('android/app/build.gradle.kts')
           groovy = Path('android/app/build.gradle')
+
           if kotlin.exists():
-              path = kotlin
-              source = path.read_text()
+              source = kotlin.read_text()
               if 'import java.util.Properties' not in source:
                   source = 'import java.io.FileInputStream\\nimport java.util.Properties\\n\\n' + source
               preamble = '''val debtflowSigningProperties = Properties()
@@ -73,7 +74,7 @@ jobs:
 
           '''
               source = source.replace('android {', preamble + 'android {', 1)
-              signing = '''signingConfigs {
+              signing = '''    signingConfigs {
                   create("release") {
                       keyAlias = debtflowSigningProperties["keyAlias"] as String
                       keyPassword = debtflowSigningProperties["keyPassword"] as String
@@ -81,20 +82,20 @@ jobs:
                       storePassword = debtflowSigningProperties["storePassword"] as String
                   }
               }
+
           '''
-              source = source.replace('    buildTypes {', '    ' + signing.replace('\\n', '\\n    ') + '    buildTypes {', 1)
+              source = source.replace('    buildTypes {', signing + '    buildTypes {', 1)
               source = source.replace('signingConfig = signingConfigs.getByName("debug")', 'signingConfig = signingConfigs.getByName("release")')
-              path.write_text(source)
+              kotlin.write_text(source)
           elif groovy.exists():
-              path = groovy
-              source = path.read_text()
+              source = groovy.read_text()
               preamble = '''def debtflowSigningProperties = new Properties()
           def debtflowSigningPropertiesFile = rootProject.file('key.properties')
           debtflowSigningProperties.load(new FileInputStream(debtflowSigningPropertiesFile))
 
           '''
               source = source.replace('android {', preamble + 'android {', 1)
-              signing = '''signingConfigs {
+              signing = '''    signingConfigs {
                   release {
                       keyAlias debtflowSigningProperties['keyAlias']
                       keyPassword debtflowSigningProperties['keyPassword']
@@ -102,10 +103,11 @@ jobs:
                       storePassword debtflowSigningProperties['storePassword']
                   }
               }
+
           '''
-              source = source.replace('    buildTypes {', '    ' + signing.replace('\\n', '\\n    ') + '    buildTypes {', 1)
+              source = source.replace('    buildTypes {', signing + '    buildTypes {', 1)
               source = re.sub(r'signingConfig\\s+signingConfigs\\.debug', 'signingConfig signingConfigs.release', source)
-              path.write_text(source)
+              groovy.write_text(source)
           else:
               raise SystemExit('Flutter Android Gradle file was not generated')
           PY

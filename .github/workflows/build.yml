@@ -50,7 +50,24 @@ jobs:
             echo "::error::A permanent Android signing secret is missing. Refusing to create an APK with a temporary signing key."
             exit 1
           fi
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/debtflow-release.jks
+          python3 - <<'PY'
+          import base64
+          import os
+          import re
+          from pathlib import Path
+
+          raw = os.environ["ANDROID_KEYSTORE_BASE64"]
+          compact = "".join(raw.split()).replace("-", "+").replace("_", "/")
+          compact = re.sub(r"[^A-Za-z0-9+/=]", "", compact).rstrip("=")
+          compact += "=" * ((4 - len(compact) % 4) % 4)
+          try:
+              decoded = base64.b64decode(compact, validate=True)
+          except Exception as exc:
+              raise SystemExit("ANDROID_KEYSTORE_BASE64 is not valid Base64. Re-copy the complete Base64 output into that GitHub secret.") from exc
+          if not decoded:
+              raise SystemExit("ANDROID_KEYSTORE_BASE64 decoded to an empty file.")
+          Path("android/app/debtflow-release.jks").write_bytes(decoded)
+          PY
           test -s android/app/debtflow-release.jks
           keytool -list -keystore android/app/debtflow-release.jks -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" >/dev/null
           echo "Permanent Android signing key verified."

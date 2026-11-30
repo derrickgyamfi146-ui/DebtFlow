@@ -67,7 +67,7 @@ jobs:
           if kotlin.exists():
               source = kotlin.read_text()
               if 'import java.util.Properties' not in source:
-                  source = 'import java.io.FileInputStream\\nimport java.util.Properties\\n\\n' + source
+                  source = 'import java.io.FileInputStream' + chr(10) + 'import java.util.Properties' + chr(10) * 2 + source
               preamble = '''val debtflowSigningProperties = Properties()
           val debtflowSigningPropertiesFile = rootProject.file("key.properties")
           debtflowSigningProperties.load(FileInputStream(debtflowSigningPropertiesFile))
@@ -106,7 +106,7 @@ jobs:
 
           '''
               source = source.replace('    buildTypes {', signing + '    buildTypes {', 1)
-              source = re.sub(r'signingConfig\\s+signingConfigs\\.debug', 'signingConfig signingConfigs.release', source)
+              source = source.replace('signingConfig signingConfigs.debug', 'signingConfig signingConfigs.release')
               groovy.write_text(source)
           else:
               raise SystemExit('Flutter Android Gradle file was not generated')

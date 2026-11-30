@@ -184,6 +184,116 @@ class _SignInScreenState extends State<SignInScreen> {
   );
 }
 
+class CustomerDetailScreen extends StatefulWidget {
+  final String businessId;
+  final Map<String, dynamic> customer;
+  const CustomerDetailScreen({super.key, required this.businessId, required this.customer});
+
+  @override
+  State<CustomerDetailScreen> createState() => _CustomerDetailScreenState();
+}
+
+class _CustomerDetailScreenState extends State<CustomerDetailScreen> {
+  bool loading = true;
+  String? error;
+  List<Map<String, dynamic>> debts = [];
+  List<Map<String, dynamic>> payments = [];
+
+  @override
+  void initState() { super.initState(); load(); }
+
+  String money(int pesewas) => 'GH₵ ' + (pesewas / 100).toStringAsFixed(2);
+
+  Future<void> load() async {
+    setState(() { loading = true; error = null; });
+    try {
+      final client = Supabase.instance.client;
+      final customerId = widget.customer['id'] as String;
+      final debtRows = await client.from('debt_balances')
+          .select('id,description,original_amount_pesewas,paid_amount_pesewas,balance_pesewas,due_date,created_at')
+          .eq('business_id', widget.businessId)
+          .eq('customer_id', customerId)
+          .order('created_at', ascending: false);
+      final paymentRows = await client.from('payments')
+          .select('id,amount_pesewas,method,reference,notes,received_at')
+          .eq('business_id', widget.businessId)
+          .eq('customer_id', customerId)
+          .order('received_at', ascending: false);
+      if (mounted) setState(() {
+        debts = List<Map<String, dynamic>>.from(debtRows);
+        payments = List<Map<String, dynamic>>.from(paymentRows);
+        loading = false;
+      });
+    } catch (e) {
+      if (mounted) setState(() { error = e.toString(); loading = false; });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final totalOwed = debts.fold<int>(0, (sum, d) => sum + (d['balance_pesewas'] as num).toInt());
+    final totalPaid = debts.fold<int>(0, (sum, d) => sum + (d['paid_amount_pesewas'] as num).toInt());
+    final totalOriginal = debts.fold<int>(0, (sum, d) => sum + (d['original_amount_pesewas'] as num).toInt());
+    final name = widget.customer['full_name'] as String;
+    final phone = (widget.customer['phone'] as String?) ?? '';
+    return Scaffold(
+      appBar: AppBar(title: const Text('Customer profile'), actions: [
+        IconButton(onPressed: load, icon: const Icon(Icons.refresh)),
+      ]),
+      body: loading
+          ? const Center(child: CircularProgressIndicator())
+          : error != null
+              ? Center(child: Padding(padding: const EdgeInsets.all(24), child: Text('Could not load customer history: ' + error!)))
+              : RefreshIndicator(
+                  onRefresh: load,
+                  child: ListView(padding: const EdgeInsets.all(16), children: [
+                    CircleAvatar(radius: 34, child: Text(name.isEmpty ? '?' : name[0].toUpperCase(), style: const TextStyle(fontSize: 26))),
+                    const SizedBox(height: 10),
+                    Text(name, textAlign: TextAlign.center, style: const TextStyle(fontSize: 23, fontWeight: FontWeight.bold)),
+                    if (phone.isNotEmpty) Text(phone, textAlign: TextAlign.center),
+                    const SizedBox(height: 18),
+                    Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(children: [
+                      _totalRow('Total credit', money(totalOriginal)),
+                      _totalRow('Total paid', money(totalPaid)),
+                      const Divider(),
+                      _totalRow('Remaining balance', money(totalOwed), bold: true),
+                    ]))),
+                    const SizedBox(height: 18),
+                    const Text('Debt history', style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold)),
+                    if (debts.isEmpty) const Padding(padding: EdgeInsets.symmetric(vertical: 12), child: Text('No debts recorded for this customer.')),
+                    ...debts.map((d) {
+                      final balance = (d['balance_pesewas'] as num).toInt();
+                      final paid = (d['paid_amount_pesewas'] as num).toInt();
+                      final original = (d['original_amount_pesewas'] as num).toInt();
+                      return Card(child: ListTile(
+                        title: Text(d['description'] as String),
+                        subtitle: Text('Started: ' + (d['created_at'] as String).substring(0, 10) + '\nPaid: ' + money(paid) + ' of ' + money(original)),
+                        isThreeLine: true,
+                        trailing: Text(balance == 0 ? 'Paid' : money(balance), style: TextStyle(fontWeight: FontWeight.bold, color: balance == 0 ? Colors.green : Colors.deepOrange)),
+                      ));
+                    }),
+                    const SizedBox(height: 18),
+                    const Text('Payment history', style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold)),
+                    if (payments.isEmpty) const Padding(padding: EdgeInsets.symmetric(vertical: 12), child: Text('No payments recorded yet.')),
+                    ...payments.map((p) => Card(child: ListTile(
+                      leading: const CircleAvatar(child: Icon(Icons.payments_outlined)),
+                      title: Text(money((p['amount_pesewas'] as num).toInt())),
+                      subtitle: Text((p['method'] as String).replaceAll('_', ' ').toUpperCase() + ' • ' + (p['received_at'] as String).substring(0, 16).replaceFirst('T', ' ')),
+                    ))),
+                  ]),
+                ),
+    );
+  }
+
+  Widget _totalRow(String label, String value, {bool bold = false}) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 6),
+    child: Row(children: [
+      Expanded(child: Text(label, style: TextStyle(fontWeight: bold ? FontWeight.bold : FontWeight.normal))),
+      Text(value, style: TextStyle(fontWeight: FontWeight.bold, fontSize: bold ? 18 : 15)),
+    ]),
+  );
+}
+
 class WorkspaceScreen extends StatefulWidget {
   const WorkspaceScreen({super.key});
   @override
@@ -389,7 +499,14 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         ...customers.map((c) => Card(child: ListTile(
           leading: const CircleAvatar(child: Icon(Icons.person)),
           title: Text(c['full_name'] as String),
-          subtitle: Text((c['phone'] as String?) ?? ''),
+          subtitle: Text((c['phone'] as String?) ?? 'No phone number'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => Navigator.push(context, MaterialPageRoute(
+            builder: (_) => CustomerDetailScreen(
+              businessId: businessId!,
+              customer: c,
+            ),
+          )),
         ))),
         const SizedBox(height: 16),
         const Text('Unpaid debts', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),

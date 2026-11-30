@@ -394,7 +394,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       }
       businessId = rows.first['id'] as String;
       businessName = rows.first['name'] as String;
-      final c = await Supabase.instance.client.from('customers').select('id,full_name,phone').eq('business_id', businessId!).eq('is_archived', false).order('full_name');
+      final c = await Supabase.instance.client.from('customers').select('id,full_name,phone,notes').eq('business_id', businessId!).eq('is_archived', false).order('full_name');
       final d = await Supabase.instance.client.from('debt_balances').select('id,customer_id,description,original_amount_pesewas,paid_amount_pesewas,balance_pesewas,due_date,created_at').eq('business_id', businessId!).gt('balance_pesewas', 0);
       final p = await Supabase.instance.client.from('payments').select('id,customer_id,amount_pesewas,method,received_at').eq('business_id', businessId!).order('received_at', ascending: false);
       if (mounted) setState(() { customers = List<Map<String,dynamic>>.from(c); debts = List<Map<String,dynamic>>.from(d); payments = List<Map<String,dynamic>>.from(p); loading = false; });
@@ -501,7 +501,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         const SizedBox(height: 8),
         Align(alignment: Alignment.centerLeft, child: TextButton.icon(
           onPressed: () async {
-            final picked = await showDatePicker(context: ctx, initialDate: dueDate ?? DateTime.now().add(const Duration(days: 7)), firstDate: DateTime.now(), lastDate: DateTime.now().add(const Duration(days: 3650)));
+            final picked = await showDatePicker(context: ctx, initialDate: dueDate ?? DateTime.now().add(const Duration(days: 7)), firstDate: DateTime(2000), lastDate: DateTime.now().add(const Duration(days: 3650)));
             if (picked != null) update(() { dueDate = picked; });
           },
           icon: const Icon(Icons.event),

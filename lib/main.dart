@@ -294,6 +294,77 @@ class _CustomerDetailScreenState extends State<CustomerDetailScreen> {
   );
 }
 
+
+class ReportsScreen extends StatelessWidget {
+  final String businessName;
+  final List<Map<String, dynamic>> customers;
+  final List<Map<String, dynamic>> debts;
+  final List<Map<String, dynamic>> payments;
+  const ReportsScreen({super.key, required this.businessName, required this.customers, required this.debts, required this.payments});
+
+  String money(int p) => 'GH₵ ' + (p / 100).toStringAsFixed(2);
+
+  @override
+  Widget build(BuildContext context) {
+    final now = DateTime.now();
+    final monthRows = payments.where((p) {
+      final date = DateTime.tryParse(p['received_at'] as String? ?? '');
+      return date != null && date.year == now.year && date.month == now.month;
+    }).toList();
+    final allPaid = payments.fold<int>(0, (sum, p) => sum + (p['amount_pesewas'] as num).toInt());
+    final monthPaid = monthRows.fold<int>(0, (sum, p) => sum + (p['amount_pesewas'] as num).toInt());
+    final outstanding = debts.fold<int>(0, (sum, d) => sum + (d['balance_pesewas'] as num).toInt());
+    final overdue = debts.where((d) {
+      final due = DateTime.tryParse(d['due_date'] as String? ?? '');
+      return due != null && due.isBefore(DateTime(now.year, now.month, now.day));
+    }).toList();
+    final methodTotals = <String, int>{};
+    for (final p in monthRows) {
+      final method = (p['method'] as String? ?? 'other').replaceAll('_', ' ');
+      methodTotals[method] = (methodTotals[method] ?? 0) + (p['amount_pesewas'] as num).toInt();
+    }
+    return Scaffold(
+      appBar: AppBar(title: const Text('Business reports')),
+      body: ListView(padding: const EdgeInsets.all(16), children: [
+        Text(businessName, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
+        Text('Report for ${now.year}-${now.month.toString().padLeft(2, '0')}'),
+        const SizedBox(height: 12),
+        _reportCard('Collected this month', money(monthPaid), Icons.payments, Colors.green),
+        _reportCard('Total collected (all time)', money(allPaid), Icons.account_balance_wallet, Colors.blue),
+        _reportCard('Outstanding balance', money(outstanding), Icons.pending_actions, Colors.deepOrange),
+        _reportCard('Overdue debts', '${overdue.length} debts • ${money(overdue.fold<int>(0, (sum, d) => sum + (d['balance_pesewas'] as num).toInt()))}', Icons.warning_amber, Colors.red),
+        const SizedBox(height: 16),
+        const Text('Collections by payment method this month', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+        if (methodTotals.isEmpty) const Padding(padding: EdgeInsets.symmetric(vertical: 12), child: Text('No payments recorded this month.')),
+        ...methodTotals.entries.map((e) => Card(child: ListTile(title: Text(e.key.toUpperCase()), trailing: Text(money(e.value), style: const TextStyle(fontWeight: FontWeight.bold))))),
+        const SizedBox(height: 16),
+        const Text('Largest outstanding balances', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+        ...(() {
+          final totals = <String, int>{};
+          for (final d in debts) {
+            final id = d['customer_id'] as String;
+            totals[id] = (totals[id] ?? 0) + (d['balance_pesewas'] as num).toInt();
+          }
+          final sorted = totals.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
+          return sorted.take(5).map((e) {
+            final match = customers.where((c) => c['id'] == e.key);
+            final name = match.isEmpty ? 'Customer' : match.first['full_name'] as String;
+            return Card(child: ListTile(title: Text(name), trailing: Text(money(e.value), style: const TextStyle(fontWeight: FontWeight.bold))));
+          });
+        })(),
+      ]),
+    );
+  }
+
+  Widget _reportCard(String title, String value, IconData icon, Color color) => Card(
+    child: ListTile(
+      leading: CircleAvatar(backgroundColor: color.withValues(alpha: 0.12), child: Icon(icon, color: color)),
+      title: Text(title, style: const TextStyle(color: Colors.black54)),
+      subtitle: Text(value, style: const TextStyle(fontSize: 19, fontWeight: FontWeight.bold, color: Color(0xFF10243A))),
+    ),
+  );
+}
+
 class WorkspaceScreen extends StatefulWidget {
   const WorkspaceScreen({super.key});
   @override
@@ -306,6 +377,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
   String businessName = '';
   List<Map<String, dynamic>> customers = [];
   List<Map<String, dynamic>> debts = [];
+  List<Map<String, dynamic>> payments = [];
+  String customerSearch = '';
   String? error;
 
   @override
@@ -322,8 +395,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       businessId = rows.first['id'] as String;
       businessName = rows.first['name'] as String;
       final c = await Supabase.instance.client.from('customers').select('id,full_name,phone').eq('business_id', businessId!).eq('is_archived', false).order('full_name');
-      final d = await Supabase.instance.client.from('debt_balances').select('id,customer_id,description,balance_pesewas').eq('business_id', businessId!).gt('balance_pesewas', 0);
-      if (mounted) setState(() { customers = List<Map<String,dynamic>>.from(c); debts = List<Map<String,dynamic>>.from(d); loading = false; });
+      final d = await Supabase.instance.client.from('debt_balances').select('id,customer_id,description,original_amount_pesewas,paid_amount_pesewas,balance_pesewas,due_date,created_at').eq('business_id', businessId!).gt('balance_pesewas', 0);
+      final p = await Supabase.instance.client.from('payments').select('id,customer_id,amount_pesewas,method,received_at').eq('business_id', businessId!).order('received_at', ascending: false);
+      if (mounted) setState(() { customers = List<Map<String,dynamic>>.from(c); debts = List<Map<String,dynamic>>.from(d); payments = List<Map<String,dynamic>>.from(p); loading = false; });
     } catch (e) { if (mounted) setState(() { error = e.toString(); loading = false; }); }
   }
 
@@ -376,6 +450,34 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     name.dispose(); phone.dispose();
   }
 
+  Future<void> editCustomer(Map<String, dynamic> customer) async {
+    final name = TextEditingController(text: customer['full_name'] as String? ?? '');
+    final phone = TextEditingController(text: customer['phone'] as String? ?? '');
+    final notes = TextEditingController(text: customer['notes'] as String? ?? '');
+    final ok = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+      title: const Text('Edit customer'),
+      content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+        TextField(controller: name, decoration: const InputDecoration(labelText: 'Customer name')),
+        TextField(controller: phone, keyboardType: TextInputType.phone, decoration: const InputDecoration(labelText: 'Phone number')),
+        TextField(controller: notes, maxLines: 3, decoration: const InputDecoration(labelText: 'Notes (optional)')),
+      ])),
+      actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')), FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Save changes'))],
+    ));
+    if (ok == true && name.text.trim().isNotEmpty) {
+      try {
+        await Supabase.instance.client.from('customers').update({
+          'full_name': name.text.trim(),
+          'phone': phone.text.trim(),
+          'notes': notes.text.trim(),
+          'updated_at': DateTime.now().toUtc().toIso8601String(),
+        }).eq('id', customer['id']).eq('business_id', businessId!);
+        await load();
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Customer updated.')));
+      } catch (e) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not update customer: ' + e.toString()))); }
+    }
+    name.dispose(); phone.dispose(); notes.dispose();
+  }
+
   Future<void> addDebt() async {
     if (customers.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Add a customer first.')));
@@ -384,6 +486,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     String selected = customers.first['id'] as String;
     final description = TextEditingController();
     final amount = TextEditingController();
+    DateTime? dueDate;
     final ok = await showDialog<bool>(context: context, builder: (ctx) => StatefulBuilder(builder: (ctx, update) => AlertDialog(
       title: const Text('Record a debt'),
       content: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -395,6 +498,15 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         ),
         TextField(controller: description, decoration: const InputDecoration(labelText: 'What did they take?')),
         TextField(controller: amount, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'Amount in GH₵')),
+        const SizedBox(height: 8),
+        Align(alignment: Alignment.centerLeft, child: TextButton.icon(
+          onPressed: () async {
+            final picked = await showDatePicker(context: ctx, initialDate: dueDate ?? DateTime.now().add(const Duration(days: 7)), firstDate: DateTime.now(), lastDate: DateTime.now().add(const Duration(days: 3650)));
+            if (picked != null) update(() { dueDate = picked; });
+          },
+          icon: const Icon(Icons.event),
+          label: Text(dueDate == null ? 'Set due date (optional)' : 'Due: ${dueDate!.year}-${dueDate!.month.toString().padLeft(2, '0')}-${dueDate!.day.toString().padLeft(2, '0')}'),
+        )),
       ]),
       actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')), FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Save debt'))],
     )));
@@ -405,6 +517,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
           'business_id': businessId, 'customer_id': selected,
           'description': description.text.trim(),
           'original_amount_pesewas': (value * 100).round(),
+          'due_date': dueDate == null ? null : dueDate!.toIso8601String().substring(0, 10),
           'created_by': Supabase.instance.client.auth.currentUser!.id,
         });
         await load();
@@ -478,9 +591,15 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       ]))),
     );
     final total = debts.fold<int>(0, (sum, d) => sum + (d['balance_pesewas'] as num).toInt());
+    final totalCredit = debts.fold<int>(0, (sum, d) => sum + (d['original_amount_pesewas'] as num).toInt());
+    final totalPaidOnOpenDebts = debts.fold<int>(0, (sum, d) => sum + (d['paid_amount_pesewas'] as num).toInt());
+    final now = DateTime.now();
+    final monthPaid = payments.where((p) { final date = DateTime.tryParse(p['received_at'] as String? ?? ''); return date != null && date.year == now.year && date.month == now.month; }).fold<int>(0, (sum, p) => sum + (p['amount_pesewas'] as num).toInt());
+    final overdueDebts = debts.where((d) { final due = DateTime.tryParse(d['due_date'] as String? ?? ''); return due != null && due.isBefore(DateTime(now.year, now.month, now.day)); }).toList();
     String money(int p) => 'GH₵ ' + (p / 100).toStringAsFixed(2);
     return Scaffold(
       appBar: AppBar(title: Text(businessName), actions: [
+        IconButton(onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ReportsScreen(businessName: businessName, customers: customers, debts: debts, payments: payments))), icon: const Icon(Icons.bar_chart), tooltip: 'Reports'),
         IconButton(onPressed: load, icon: const Icon(Icons.refresh)),
         IconButton(onPressed: () => Supabase.instance.client.auth.signOut(), icon: const Icon(Icons.logout)),
       ]),
@@ -488,19 +607,35 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       body: RefreshIndicator(onRefresh: load, child: ListView(padding: const EdgeInsets.all(16), children: [
         const Text('Business overview', style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
         Card(child: Padding(padding: const EdgeInsets.all(20), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('Customers owe you'),
+          const Text('Total outstanding'),
           Text(money(total), style: const TextStyle(fontSize: 30, fontWeight: FontWeight.bold, color: Color(0xFF15966B))),
-          Text(customers.length.toString() + ' customers • ' + debts.length.toString() + ' unpaid debts'),
+          Text('${customers.length} customers • ${debts.length} unpaid debts'),
+          const Divider(height: 24),
+          Row(children: [
+            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [const Text('Credit recorded', style: TextStyle(color: Colors.black54)), Text(money(totalCredit), style: const TextStyle(fontWeight: FontWeight.bold))])),
+            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [const Text('Collected this month', style: TextStyle(color: Colors.black54)), Text(money(monthPaid), style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF15966B)))])),
+          ]),
         ]))),
+        if (overdueDebts.isNotEmpty) Card(color: const Color(0xFFFFF1E8), child: ListTile(
+          leading: const Icon(Icons.warning_amber_rounded, color: Colors.deepOrange),
+          title: Text('${overdueDebts.length} overdue ${overdueDebts.length == 1 ? 'debt' : 'debts'}'),
+          subtitle: Text('Past their due date • ${money(overdueDebts.fold<int>(0, (sum, d) => sum + (d['balance_pesewas'] as num).toInt()))} outstanding'),
+        )),
         FilledButton.icon(onPressed: addDebt, icon: const Icon(Icons.add), label: const Text('Record a debt')),
         const SizedBox(height: 16),
         const Text('Customers', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+        TextField(
+          decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Search customers', border: OutlineInputBorder(), isDense: true),
+          onChanged: (value) => setState(() => customerSearch = value.trim().toLowerCase()),
+        ),
+        const SizedBox(height: 8),
         if (customers.isEmpty) const Text('No customers yet. Tap Add customer to add one.'),
-        ...customers.map((c) => Card(child: ListTile(
+        if (customers.isNotEmpty && customers.where((c) => (c['full_name'] as String).toLowerCase().contains(customerSearch) || ((c['phone'] as String?) ?? '').toLowerCase().contains(customerSearch)).isEmpty) const Text('No customers match your search.'),
+        ...customers.where((c) => (c['full_name'] as String).toLowerCase().contains(customerSearch) || ((c['phone'] as String?) ?? '').toLowerCase().contains(customerSearch)).map((c) => Card(child: ListTile(
           leading: const CircleAvatar(child: Icon(Icons.person)),
           title: Text(c['full_name'] as String),
           subtitle: Text((c['phone'] as String?) ?? 'No phone number'),
-          trailing: const Icon(Icons.chevron_right),
+          trailing: IconButton(icon: const Icon(Icons.edit_outlined), tooltip: 'Edit customer', onPressed: () => editCustomer(c)),
           onTap: () => Navigator.push(context, MaterialPageRoute(
             builder: (_) => CustomerDetailScreen(
               businessId: businessId!,
@@ -516,7 +651,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
           final who = match.isEmpty ? 'Customer' : match.first['full_name'] as String;
           return Card(child: ListTile(
             title: Text(who),
-            subtitle: Text(d['description'] as String),
+            subtitle: Text('${d['description'] as String}${d['due_date'] == null ? '' : '\nDue: ${d['due_date']}'}'),
+            isThreeLine: d['due_date'] != null,
             trailing: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.end, children: [
               Text(money((d['balance_pesewas'] as num).toInt()), style: const TextStyle(fontWeight: FontWeight.bold)),
               TextButton(onPressed: () => recordPayment(d), child: const Text('Payment')),

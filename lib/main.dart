@@ -316,7 +316,7 @@ class ReportsScreen extends StatelessWidget {
     final outstanding = debts.fold<int>(0, (sum, d) => sum + (d['balance_pesewas'] as num).toInt());
     final overdue = debts.where((d) {
       final due = DateTime.tryParse(d['due_date'] as String? ?? '');
-      return due != null && due.isBefore(DateTime(now.year, now.month, now.day));
+      return (d['balance_pesewas'] as num).toInt() > 0 && due != null && due.isBefore(DateTime(now.year, now.month, now.day));
     }).toList();
     final methodTotals = <String, int>{};
     for (final p in monthRows) {
@@ -395,7 +395,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       businessId = rows.first['id'] as String;
       businessName = rows.first['name'] as String;
       final c = await Supabase.instance.client.from('customers').select('id,full_name,phone,notes').eq('business_id', businessId!).eq('is_archived', false).order('full_name');
-      final d = await Supabase.instance.client.from('debt_balances').select('id,customer_id,description,original_amount_pesewas,paid_amount_pesewas,balance_pesewas,due_date,created_at').eq('business_id', businessId!).gt('balance_pesewas', 0);
+      final d = await Supabase.instance.client.from('debt_balances').select('id,customer_id,description,original_amount_pesewas,paid_amount_pesewas,balance_pesewas,due_date,created_at').eq('business_id', businessId!);
       final p = await Supabase.instance.client.from('payments').select('id,customer_id,amount_pesewas,method,received_at').eq('business_id', businessId!).order('received_at', ascending: false);
       if (mounted) setState(() { customers = List<Map<String,dynamic>>.from(c); debts = List<Map<String,dynamic>>.from(d); payments = List<Map<String,dynamic>>.from(p); loading = false; });
     } catch (e) { if (mounted) setState(() { error = e.toString(); loading = false; }); }
@@ -590,12 +590,12 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         FilledButton(onPressed: createBusiness, child: const Text('Create my business')),
       ]))),
     );
+    final openDebts = debts.where((d) => (d['balance_pesewas'] as num).toInt() > 0).toList();
     final total = debts.fold<int>(0, (sum, d) => sum + (d['balance_pesewas'] as num).toInt());
     final totalCredit = debts.fold<int>(0, (sum, d) => sum + (d['original_amount_pesewas'] as num).toInt());
-    final totalPaidOnOpenDebts = debts.fold<int>(0, (sum, d) => sum + (d['paid_amount_pesewas'] as num).toInt());
     final now = DateTime.now();
     final monthPaid = payments.where((p) { final date = DateTime.tryParse(p['received_at'] as String? ?? ''); return date != null && date.year == now.year && date.month == now.month; }).fold<int>(0, (sum, p) => sum + (p['amount_pesewas'] as num).toInt());
-    final overdueDebts = debts.where((d) { final due = DateTime.tryParse(d['due_date'] as String? ?? ''); return due != null && due.isBefore(DateTime(now.year, now.month, now.day)); }).toList();
+    final overdueDebts = openDebts.where((d) { final due = DateTime.tryParse(d['due_date'] as String? ?? ''); return due != null && due.isBefore(DateTime(now.year, now.month, now.day)); }).toList();
     String money(int p) => 'GH₵ ' + (p / 100).toStringAsFixed(2);
     return Scaffold(
       appBar: AppBar(title: Text(businessName), actions: [
@@ -609,7 +609,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         Card(child: Padding(padding: const EdgeInsets.all(20), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           const Text('Total outstanding'),
           Text(money(total), style: const TextStyle(fontSize: 30, fontWeight: FontWeight.bold, color: Color(0xFF15966B))),
-          Text('${customers.length} customers • ${debts.length} unpaid debts'),
+          Text('${customers.length} customers • ${openDebts.length} unpaid debts'),
           const Divider(height: 24),
           Row(children: [
             Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [const Text('Credit recorded', style: TextStyle(color: Colors.black54)), Text(money(totalCredit), style: const TextStyle(fontWeight: FontWeight.bold))])),
@@ -646,7 +646,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         const SizedBox(height: 16),
         const Text('Unpaid debts', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
         if (debts.isEmpty) const Text('No unpaid debts yet.'),
-        ...debts.map((d) {
+        ...openDebts.map((d) {
           final match = customers.where((c) => c['id'] == d['customer_id']);
           final who = match.isEmpty ? 'Customer' : match.first['full_name'] as String;
           return Card(child: ListTile(
